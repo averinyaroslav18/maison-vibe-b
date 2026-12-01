@@ -1,0 +1,45 @@
+КАК ЗАПУСТИТЬ БОТА MAISON VIBE (бесплатно, без карты, 24/7)
+============================================================
+
+В архиве 3 рабочих файла:
+  bot.py           — механика бота (не трогай)
+  content.py       — ВСЕ ТЕКСТЫ бота (меняй тут)
+  requirements.txt — список нужных библиотек
+
+ШАГ 1. Создай бота
+  1) В Telegram открой @BotFather → напиши /newbot
+  2) Имя: MAISON VIBE
+  3) Юзернейм: например MaisonVibeBot (должен заканчиваться на bot)
+  4) BotFather пришлёт ТОКЕН (длинный код вида 123456:ABC...). Скопируй. Никому не показывай.
+
+ШАГ 2. Залей файлы на GitHub
+  1) Зайди на github.com (регистрация бесплатная)
+  2) Справа сверху «+» → New repository → название maisonvibe → Create repository
+  3) Нажми ссылку «uploading an existing file»
+  4) Перетащи 3 файла: bot.py, content.py, requirements.txt → внизу Commit changes
+
+ШАГ 3. Запусти на Render
+  1) Зайди на render.com → Get Started → войди через GitHub
+  2) New → Web Service → выбери репозиторий maisonvibe
+  3) Заполни:
+       Language:       Python 3
+       Build Command:  pip install -r requirements.txt
+       Start Command:  python bot.py
+       Instance Type:  Free
+  4) Ниже, в Environment Variables → Add:
+       NAME:  BOT_TOKEN
+       VALUE: (вставь токен из шага 1)
+  5) Deploy Web Service. Через 2–3 минуты в Logs появится «Webhook set» — готово.
+  6) Напиши своему боту /start 🎉
+
+ШАГ 4 (по желанию). Чтобы бот отвечал мгновенно
+  Бесплатный Render «засыпает», если 15 минут никто не пишет, и первое сообщение
+  после сна идёт ~30–50 секунд. Чтобы не засыпал:
+  1) Зайди на cron-job.org (бесплатно, без карты)
+  2) Create cronjob → URL: твоя ссылка из Render (вида https://maisonvibe.onrender.com)
+  3) Каждые 10 минут → Create
+
+КАК ПОМЕНЯТЬ ТЕКСТЫ
+  На GitHub открой content.py → значок карандаша → меняй текст → Commit changes.
+  Render сам обновит бота за пару минут.
+  Важно: не удаляй кавычки " и запятые в конце строк.
