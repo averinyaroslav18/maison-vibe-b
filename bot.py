@@ -24,7 +24,39 @@ if not TOKEN:
     raise SystemExit("Нет BOT_TOKEN. Добавь токен от @BotFather в переменные окружения.")
 
 bot = telebot.TeleBot(TOKEN, parse_mode="HTML")
-PER_PAGE = 8
+
+# ----------------------------------------------------------------- подписка на канал
+# Бот должен быть АДМИНОМ канала, иначе Telegram не даст проверить подписку.
+CHANNEL_ID = os.environ.get("CHANNEL_ID", "@maisoncode999").strip()
+_sub_cache = {}  # user_id -> время, до которого считаем подписанным
+SUB_CACHE_SEC = 600
+
+
+def is_subscribed(user_id):
+    import time
+    if not CHANNEL_ID:
+        return True
+    now = time.time()
+    if _sub_cache.get(user_id, 0) > now:
+        return True
+    try:
+        member = bot.get_chat_member(CHANNEL_ID, user_id)
+        ok = member.status in ("member", "administrator", "creator", "restricted")
+    except Exception as e:
+        # Бот не админ в канале или канал не найден — не блокируем людей, просто пишем в лог
+        logging.warning("Не могу проверить подписку (сделай бота админом канала): %s", e)
+        return True
+    if ok:
+        _sub_cache[user_id] = now + SUB_CACHE_SEC
+    return ok
+
+
+def gate_markup():
+    return kb([[("📢 Подписаться на канал", C.CHANNEL)], [("✅ Я подписался", "checksub")]])
+
+
+def send_gate(chat_id):
+    bot.send_message(chat_id, C.SUB_GATE, reply_markup=gate_markup())
 
 
 # ----------------------------------------------------------------- кнопки
@@ -174,50 +206,66 @@ def search(query):
 
 
 # ----------------------------------------------------------------- хендлеры
+def send_screen(chat_id, user_id, key):
+    if not is_subscribed(user_id):
+        send_gate(chat_id)
+        return
+    text, markup = screen(key)
+    bot.send_message(chat_id, text, reply_markup=markup, disable_web_page_preview=True)
+
+
 @bot.message_handler(commands=["start", "menu", "help"])
 def cmd_start(m):
-    text, markup = screen("menu")
-    bot.send_message(m.chat.id, text, reply_markup=markup, disable_web_page_preview=True)
+    send_screen(m.chat.id, m.from_user.id, "menu")
 
 
 @bot.message_handler(commands=["course"])
 def cmd_course(m):
-    text, markup = screen("course")
-    bot.send_message(m.chat.id, text, reply_markup=markup)
+    send_screen(m.chat.id, m.from_user.id, "course")
 
 
 @bot.message_handler(commands=["tools"])
 def cmd_tools(m):
-    text, markup = screen("tools")
-    bot.send_message(m.chat.id, text, reply_markup=markup)
+    send_screen(m.chat.id, m.from_user.id, "tools")
 
 
 @bot.message_handler(commands=["prompts"])
 def cmd_prompts(m):
-    text, markup = screen("prompts")
-    bot.send_message(m.chat.id, text, reply_markup=markup)
+    send_screen(m.chat.id, m.from_user.id, "prompts")
 
 
 @bot.callback_query_handler(func=lambda c: True)
 def on_button(c):
+    chat_id, msg_id = c.message.chat.id, c.message.message_id
+    if not is_subscribed(c.from_user.id):
+        try:
+            bot.answer_callback_query(c.id, C.SUB_NOT_YET, show_alert=(c.data == "checksub"))
+        except Exception:
+            pass
+        if c.data != "checksub":
+            send_gate(chat_id)
+        return
+    data = "menu" if c.data == "checksub" else c.data
     try:
-        text, markup = screen(c.data)
-        bot.edit_message_text(text, c.message.chat.id, c.message.message_id,
-                              reply_markup=markup, disable_web_page_preview=True)
+        text, markup = screen(data)
+        bot.edit_message_text(text, chat_id, msg_id, reply_markup=markup, disable_web_page_preview=True)
     except telebot.apihelper.ApiTelegramException as e:
         if "message is not modified" not in str(e):
             # старое сообщение нельзя изменить — шлём новое
-            text, markup = screen(c.data)
-            bot.send_message(c.message.chat.id, text, reply_markup=markup, disable_web_page_preview=True)
+            text, markup = screen(data)
+            bot.send_message(chat_id, text, reply_markup=markup, disable_web_page_preview=True)
     finally:
         try:
-            bot.answer_callback_query(c.id)
+            bot.answer_callback_query(c.id, "Доступ открыт 🔓" if c.data == "checksub" else None)
         except Exception:
             pass
 
 
 @bot.message_handler(content_types=["text"])
 def on_text(m):
+    if not is_subscribed(m.from_user.id):
+        send_gate(m.chat.id)
+        return
     found = search(m.text or "")
     if not found:
         bot.send_message(m.chat.id, C.NOT_FOUND, reply_markup=kb([BACK]))
