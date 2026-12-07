@@ -206,7 +206,131 @@ def search(query):
 
 
 # ----------------------------------------------------------------- хендлеры
-def send_screen(chat_id, user_id, key):
+# ----------------------------------------------------------------- статистика пользователей
+# Список пользователей хранится в Telegram: файл users.json, закреплённый в чате владельца с ботом.
+# Так он не пропадает, когда бесплатный сервер перезапускается.
+import io
+import json
+import time
+import threading
+
+_users = {}          # "id" -> {"n": имя, "u": юзернейм, "t": когда пришёл}
+_users_lock = threading.Lock()
+_users_loaded = False
+_store_msg_id = None
+_owner_id = None
+
+
+def owner_id():
+    """Владелец = OWNER_ID из настроек или создатель канала."""
+    global _owner_id
+    if _owner_id:
+        return _owner_id
+    env = os.environ.get("OWNER_ID", "").strip()
+    if env.isdigit():
+        _owner_id = int(env)
+        return _owner_id
+    try:
+        for a in bot.get_chat_administrators(CHANNEL_ID):
+            if a.status == "creator":
+                _owner_id = a.user.id
+                return _owner_id
+    except Exception as e:
+        logging.warning("Не могу узнать владельца канала: %s", e)
+    return None
+
+
+def load_users():
+    global _users_loaded, _store_msg_id
+    if _users_loaded:
+        return
+    oid = owner_id()
+    if not oid:
+        return
+    try:
+        pm = bot.get_chat(oid).pinned_message
+        if pm and pm.document and pm.document.file_name == "users.json":
+            raw = bot.download_file(bot.get_file(pm.document.file_id).file_path)
+            _users.update(json.loads(raw.decode("utf-8")))
+            _store_msg_id = pm.message_id
+        _users_loaded = True
+        logging.info("Загружено пользователей: %s", len(_users))
+    except Exception as e:
+        # владелец ещё не писал боту — попробуем позже
+        logging.warning("Не удалось загрузить список пользователей: %s", e)
+
+
+def save_users():
+    global _store_msg_id
+    oid = owner_id()
+    if not oid:
+        return
+    data = json.dumps(_users, ensure_ascii=False).encode("utf-8")
+    doc = types.InputFile(io.BytesIO(data), file_name="users.json")
+    caption = f"📊 База пользователей бота (не удаляй и не открепляй). Всего: {len(_users)}"
+    try:
+        if _store_msg_id:
+            bot.edit_message_media(types.InputMediaDocument(doc, caption=caption), oid, _store_msg_id)
+            return
+    except Exception as e:
+        if "not modified" in str(e):
+            return
+        logging.warning("Не удалось обновить файл, создаю новый: %s", e)
+    msg = bot.send_document(oid, types.InputFile(io.BytesIO(data), file_name="users.json"),
+                            caption=caption, disable_notification=True)
+    _store_msg_id = msg.message_id
+    try:
+        bot.pin_chat_message(oid, msg.message_id, disable_notification=True)
+    except Exception as e:
+        logging.warning("Не удалось закрепить файл: %s", e)
+
+
+def track(user):
+    """Запоминаем пользователя. Новый — сохраняем и пишем владельцу."""
+    if user is None or user.is_bot:
+        return
+    with _users_lock:
+        load_users()
+        if not _users_loaded:
+            return
+        key = str(user.id)
+        if key in _users:
+            return
+        name = " ".join(x for x in [user.first_name, user.last_name] if x)
+        _users[key] = {"n": name, "u": user.username or "", "t": int(time.time())}
+        total = len(_users)
+        try:
+            save_users()
+        except Exception as e:
+            logging.warning("Не удалось сохранить пользователей: %s", e)
+    oid = owner_id()
+    if oid and user.id != oid:
+        uname = f" @{user.username}" if user.username else ""
+        try:
+            bot.send_message(oid, f"🆕 Новый пользователь: <b>{html.escape(name)}</b>{uname}\n👥 Всего: <b>{total}</b>",
+                             disable_notification=True)
+        except Exception:
+            pass
+
+
+def stats_text():
+    now = time.time()
+    day = sum(1 for u in _users.values() if now - u["t"] < 86400)
+    week = sum(1 for u in _users.values() if now - u["t"] < 7 * 86400)
+    last = sorted(_users.values(), key=lambda u: u["t"], reverse=True)[:10]
+    lines = []
+    for u in last:
+        who = html.escape(u["n"] or "без имени") + (f" @{u['u']}" if u["u"] else "")
+        lines.append(f"• {who} — {time.strftime('%d.%m %H:%M', time.gmtime(u['t'] + 2 * 3600))}")
+    return ("📊 <b>Статистика MAISON VIBE</b>\n\n"
+            f"👥 Всего пользователей: <b>{len(_users)}</b>\n"
+            f"📅 За 24 часа: <b>{day}</b>\n"
+            f"🗓 За 7 дней: <b>{week}</b>\n\n"
+            "<b>Последние 10:</b>\n" + ("\n".join(lines) or "пока никого"))
+
+
+def send_screen(chat_id, user_id, key, user=None):
+    track(user)
     if not is_subscribed(user_id):
         send_gate(chat_id)
         return
@@ -214,29 +338,39 @@ def send_screen(chat_id, user_id, key):
     bot.send_message(chat_id, text, reply_markup=markup, disable_web_page_preview=True)
 
 
+@bot.message_handler(commands=["stats"])
+def cmd_stats(m):
+    if m.from_user.id != owner_id():
+        return on_text(m)
+    with _users_lock:
+        load_users()
+    bot.send_message(m.chat.id, stats_text())
+
+
 @bot.message_handler(commands=["start", "menu", "help"])
 def cmd_start(m):
-    send_screen(m.chat.id, m.from_user.id, "menu")
+    send_screen(m.chat.id, m.from_user.id, "menu", m.from_user)
 
 
 @bot.message_handler(commands=["course"])
 def cmd_course(m):
-    send_screen(m.chat.id, m.from_user.id, "course")
+    send_screen(m.chat.id, m.from_user.id, "course", m.from_user)
 
 
 @bot.message_handler(commands=["tools"])
 def cmd_tools(m):
-    send_screen(m.chat.id, m.from_user.id, "tools")
+    send_screen(m.chat.id, m.from_user.id, "tools", m.from_user)
 
 
 @bot.message_handler(commands=["prompts"])
 def cmd_prompts(m):
-    send_screen(m.chat.id, m.from_user.id, "prompts")
+    send_screen(m.chat.id, m.from_user.id, "prompts", m.from_user)
 
 
 @bot.callback_query_handler(func=lambda c: True)
 def on_button(c):
     chat_id, msg_id = c.message.chat.id, c.message.message_id
+    track(c.from_user)
     if not is_subscribed(c.from_user.id):
         try:
             bot.answer_callback_query(c.id, C.SUB_NOT_YET, show_alert=(c.data == "checksub"))
@@ -263,6 +397,7 @@ def on_button(c):
 
 @bot.message_handler(content_types=["text"])
 def on_text(m):
+    track(m.from_user)
     if not is_subscribed(m.from_user.id):
         send_gate(m.chat.id)
         return
