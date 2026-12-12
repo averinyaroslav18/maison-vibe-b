@@ -19,6 +19,7 @@ import os
 import re
 import html
 import logging
+import urllib.parse
 
 import telebot
 from telebot import types
@@ -168,8 +169,14 @@ def setup(owner_id, courses_username):
             key = course_key_message(m.chat.id, u.id, "✅ <b>Оплата прошла!</b>")
             extra = f"🔑 Ключ выдан автоматически: <code>{key}</code>"
         else:
-            bot.send_message(m.chat.id, C.SHOP_PARSER_PAID)
-            extra = "⏳ Жду от покупателя код устройства — он придёт сюда. Сделай ключ и ответь на то сообщение."
+            check = pay.telegram_payment_charge_id[-8:]
+            dm = urllib.parse.quote(C.SHOP_PARSER_DM.format(check=check))
+            mk = types.InlineKeyboardMarkup()
+            mk.row(types.InlineKeyboardButton("✉️ Написать владельцу",
+                                              url=f"https://t.me/{C.AUTHOR_TG.lstrip('@')}?text={dm}"))
+            bot.send_message(m.chat.id, C.SHOP_PARSER_PAID, reply_markup=mk)
+            extra = (f"⏳ Покупатель напишет тебе в личку ({C.AUTHOR_TG}) с чеком <code>{check}</code> — "
+                     "сверь его с этим уведомлением и выдай ключ.")
         tell_owner(
             f"💰 <b>Покупка!</b> {html.escape(p['title'])} — <b>{pay.total_amount} ⭐</b>\n"
             f"👤 {who(u)}\n🆔 {u.id}\n🧾 Чек: <code>{pay.telegram_payment_charge_id}</code>\n\n{extra}\n\n"
