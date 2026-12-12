@@ -17,6 +17,8 @@ import telebot
 from telebot import types
 
 import content as C
+import keys
+import shop
 
 logging.basicConfig(level=logging.INFO)
 TOKEN = os.environ.get("BOT_TOKEN", "").strip()
@@ -77,23 +79,47 @@ def kb(rows):
 BACK = [("⬅️ В меню", "menu")]
 
 
-def main_menu():
-    return kb([
+SHOP_USERNAME = os.environ.get("SHOP_BOT", "").strip().lstrip("@")  # заполнится сам при запуске
+FREE_SCREENS = ("menu", "lock", "enterkey")
+
+
+def buy_url():
+    if SHOP_USERNAME:
+        return f"https://t.me/{SHOP_USERNAME}?start=course"
+    return "https://t.me/" + C.AUTHOR_TG.lstrip("@")
+
+
+def main_menu(locked=False):
+    rows = [
         [("🎓 Курс с нуля", "course"), ("❓ Вопросы", "faq")],
         [("🎨 Промты против слопа", "prompts"), ("🛠 Топ-20", "tools")],
         [("💸 Бесплатные замены", "swaps"), ("💰 Клиенты", "clients")],
         [("🧯 Скорая помощь", "rescue"), ("📖 Словарь", "glossary")],
         [("🎯 Челлендж 7 дней", "challenge"), ("🎲 Совет", "tip")],
         [("🎬 Из моего TikTok", "tiktok")],
-        [("📢 Канал", C.CHANNEL), ("✉️ Автор", "https://t.me/" + C.AUTHOR_TG.lstrip("@"))],
-    ])
+    ]
+    if locked:
+        rows = [[("🔒 " + t, d) for t, d in row] for row in rows]
+        rows = [[(f"💎 Купить ключ — {C.COURSE_PRICE} ⭐", buy_url())], [("🔑 Ввести ключ", "enterkey")]] + rows
+    rows.append([("📢 Канал", C.CHANNEL), ("✉️ Автор", "https://t.me/" + C.AUTHOR_TG.lstrip("@"))])
+    return kb(rows)
+
+
+def lock_markup():
+    return kb([[(f"💎 Купить ключ — {C.COURSE_PRICE} ⭐", buy_url())], [("🔑 У меня есть ключ", "enterkey")], BACK])
 
 
 # ----------------------------------------------------------------- экраны
-def screen(data):
+def screen(data, locked=False):
     """Возвращает (текст, клавиатура) для callback_data."""
     if data == "menu":
+        if locked:
+            return C.WELCOME + C.LOCK_NOTE, main_menu(True)
         return C.WELCOME, main_menu()
+    if data == "lock":
+        return C.LOCKED, lock_markup()
+    if data == "enterkey":
+        return C.ENTER_KEY, kb([[(f"💎 Купить ключ — {C.COURSE_PRICE} ⭐", buy_url())], BACK])
 
     # --- курс
     if data == "course":
@@ -329,12 +355,69 @@ def stats_text():
             "<b>Последние 10:</b>\n" + ("\n".join(lines) or "пока никого"))
 
 
+# ----------------------------------------------------------------- платный доступ
+# Кто ввёл ключ — помечается в том же users.json ("k": 1), поэтому доступ не пропадает.
+_paid = set()
+
+
+def has_access(user_id):
+    if user_id in _paid or user_id == owner_id():
+        return True
+    with _users_lock:
+        load_users()
+        rec = _users.get(str(user_id))
+    if rec and rec.get("k"):
+        _paid.add(user_id)
+        return True
+    return False
+
+
+def try_activate(chat_id, user, text):
+    """Если в тексте есть ключ — проверяет и включает доступ. Возвращает True, если ключ был."""
+    key = keys.find_key(text)
+    if not key:
+        return False
+    buyer = keys.owner_of(key)
+    if buyer is None:
+        bot.send_message(chat_id, C.KEY_BAD, reply_markup=lock_markup())
+        return True
+    if buyer != user.id:
+        bot.send_message(chat_id, C.KEY_OTHER, reply_markup=lock_markup())
+        return True
+    first_time = user.id not in _paid
+    _paid.add(user.id)
+    with _users_lock:
+        load_users()
+        rec = _users.setdefault(str(user.id), {
+            "n": " ".join(x for x in [user.first_name, user.last_name] if x),
+            "u": user.username or "", "t": int(time.time())})
+        if not rec.get("k"):
+            rec["k"] = 1
+            try:
+                save_users()
+            except Exception as e:
+                logging.warning("Не удалось сохранить ключ: %s", e)
+    bot.send_message(chat_id, C.KEY_OK, reply_markup=main_menu())
+    oid = owner_id()
+    if first_time and oid and user.id != oid:
+        uname = f" @{user.username}" if user.username else ""
+        try:
+            bot.send_message(oid, f"🔑 Активировал доступ: <b>{html.escape(user.first_name or '')}</b>{uname}",
+                             disable_notification=True)
+        except Exception:
+            pass
+    return True
+
+
 def send_screen(chat_id, user_id, key, user=None):
     track(user)
     if not is_subscribed(user_id):
         send_gate(chat_id)
         return
-    text, markup = screen(key)
+    locked = not has_access(user_id)
+    if locked and key not in FREE_SCREENS:
+        key = "lock"
+    text, markup = screen(key, locked)
     bot.send_message(chat_id, text, reply_markup=markup, disable_web_page_preview=True)
 
 
@@ -349,6 +432,11 @@ def cmd_stats(m):
 
 @bot.message_handler(commands=["start", "menu", "help"])
 def cmd_start(m):
+    # Ссылка из бота оплаты вида t.me/Bot?start=MV-... — сразу включаем доступ
+    parts = m.text.split(maxsplit=1)
+    if len(parts) > 1 and try_activate(m.chat.id, m.from_user, parts[1]):
+        track(m.from_user)
+        return
     send_screen(m.chat.id, m.from_user.id, "menu", m.from_user)
 
 
@@ -380,13 +468,16 @@ def on_button(c):
             send_gate(chat_id)
         return
     data = "menu" if c.data == "checksub" else c.data
+    locked = not has_access(c.from_user.id)
+    if locked and data not in FREE_SCREENS:
+        data = "lock"
     try:
-        text, markup = screen(data)
+        text, markup = screen(data, locked)
         bot.edit_message_text(text, chat_id, msg_id, reply_markup=markup, disable_web_page_preview=True)
     except telebot.apihelper.ApiTelegramException as e:
         if "message is not modified" not in str(e):
             # старое сообщение нельзя изменить — шлём новое
-            text, markup = screen(data)
+            text, markup = screen(data, locked)
             bot.send_message(chat_id, text, reply_markup=markup, disable_web_page_preview=True)
     finally:
         try:
@@ -398,8 +489,14 @@ def on_button(c):
 @bot.message_handler(content_types=["text"])
 def on_text(m):
     track(m.from_user)
+    if try_activate(m.chat.id, m.from_user, m.text):
+        return
     if not is_subscribed(m.from_user.id):
         send_gate(m.chat.id)
+        return
+    if not has_access(m.from_user.id):
+        text, markup = screen("lock", True)
+        bot.send_message(m.chat.id, text, reply_markup=markup)
         return
     found = search(m.text or "")
     if not found:
@@ -425,8 +522,25 @@ def set_commands():
 
 
 # ----------------------------------------------------------------- запуск
+def start_shop():
+    """Запускает бота оплаты, если в настройках есть SHOP_TOKEN."""
+    global SHOP_USERNAME
+    if not shop.bot:
+        logging.info("SHOP_TOKEN не задан — бот оплаты выключен")
+        return False
+    try:
+        SHOP_USERNAME = shop.bot.get_me().username
+        shop.setup(owner_id, bot.get_me().username)
+        logging.info("Бот оплаты @%s подключён", SHOP_USERNAME)
+        return True
+    except Exception as e:
+        logging.warning("Не удалось запустить бота оплаты: %s", e)
+        return False
+
+
 if __name__ == "__main__":
     set_commands()
+    shop_on = start_shop()
     public_url = os.environ.get("RENDER_EXTERNAL_URL")
     if public_url:
         # Режим сервера (Render): Telegram сам присылает сообщения на наш адрес
@@ -448,9 +562,25 @@ if __name__ == "__main__":
         bot.remove_webhook()
         bot.set_webhook(url=public_url.rstrip("/") + path)
         logging.info("Webhook set")
+
+        if shop_on:
+            shop_path = "/shop/" + shop.TOKEN.split(":")[0]
+
+            @app.route(shop_path, methods=["POST"])
+            def shop_hook():
+                update = telebot.types.Update.de_json(request.get_data().decode("utf-8"))
+                shop.bot.process_new_updates([update])
+                return "ok"
+
+            shop.bot.remove_webhook()
+            shop.bot.set_webhook(url=public_url.rstrip("/") + shop_path)
+            logging.info("Shop webhook set")
         app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 10000)))
     else:
         # Режим компьютера: бот сам спрашивает Telegram о новых сообщениях
         bot.remove_webhook()
+        if shop_on:
+            shop.bot.remove_webhook()
+            threading.Thread(target=shop.bot.infinity_polling, kwargs={"skip_pending": True}, daemon=True).start()
         logging.info("Бот запущен. Не закрывай это окно.")
         bot.infinity_polling(skip_pending=True)
