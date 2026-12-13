@@ -586,9 +586,3 @@ from content_extra import (PARSER_INTRO, PARSER_GUIDE, TOOLBOX_INTRO, TOOLBOX,  
 LESSONS = LESSONS + EXTRA_LESSONS
 FAQ = FAQ + [EXTRA_FAQ]
 from content_practice import PRACTICE_INTRO, PROJECTS, HACKS_INTRO, HACKS  # noqa: E402
-
-# --- Интерактивный курс (content_course.py) заменяет старые уроки
-from content_course import COURSE, COURSE_INTRO as _COURSE_INTRO  # noqa: E402
-COURSE_INTRO = _COURSE_INTRO.format(pay=PAY_LINE)
-COURSE_FLAT = [(m["module"], l) for m in COURSE for l in m["lessons"]]
-LESSONS = [{"title": l["title"], "text": "\n\n".join(l["cards"]), "task": l["task"]} for _, l in COURSE_FLAT]
