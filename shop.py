@@ -7,8 +7,9 @@ MAISON SHOP — бот для оплаты звёздами (Telegram Stars).
 
 Что продаём (цены — в content.py):
   🎓 Доступ к MAISON VIBE навсегда — после оплаты бот сразу выдаёт ключ.
-  🔎 Парсер MaisonCode навсегда — после оплаты покупатель присылает код устройства,
-     он приходит тебе, ты делаешь ключ в своём кейгене и отвечаешь на сообщение.
+  🔎 Парсер MaisonCode навсегда — после оплаты бот присылает файл парсера,
+     спрашивает имя аккаунта и сам выдаёт ключ на это имя (см. mc_license.py).
+     Файл парсера: просто пришли .exe боту оплаты со своего аккаунта — он запомнит.
 
 Команды владельца в этом боте:
   /givekey 123456789         — бесплатный ключ к курсу для человека с этим ID
@@ -19,13 +20,16 @@ import os
 import re
 import html
 import logging
-import urllib.parse
+import io
+import json
+import threading
 
 import telebot
 from telebot import types
 
 import content as C
 import keys
+import mc_license
 
 TOKEN = os.environ.get("SHOP_TOKEN", "").strip()
 bot = telebot.TeleBot(TOKEN, parse_mode="HTML") if TOKEN else None
@@ -46,6 +50,57 @@ PRODUCTS = {
 }
 
 ID_RE = re.compile(r"🆔\s*(\d+)")
+
+# ----------------------------------------------------------------- память магазина
+# Хранится в Telegram: файл shop.json, закреплённый в твоём чате с ботом оплаты.
+# Там: файл парсера, кто оплатил и ещё не ввёл имя, и выданные ключи.
+_store = {"file": None, "pending": {}, "keys": {}}
+_store_lock = threading.Lock()
+_store_loaded = False
+_store_msg = None
+
+
+def _load(oid):
+    global _store_loaded, _store_msg
+    if _store_loaded or not oid:
+        return
+    try:
+        pm = bot.get_chat(oid).pinned_message
+        if pm and pm.document and pm.document.file_name == "shop.json":
+            raw = bot.download_file(bot.get_file(pm.document.file_id).file_path)
+            _store.update(json.loads(raw.decode("utf-8")))
+            _store_msg = pm.message_id
+        _store_loaded = True
+    except Exception as e:
+        logging.warning("Магазин: не удалось загрузить shop.json (нажми /start в боте оплаты): %s", e)
+
+
+def _save(oid):
+    global _store_msg
+    if not oid:
+        return
+    _load(oid)
+    if not _store_loaded:   # не смогли прочитать старые данные — не затираем их, попробуем позже
+        logging.warning("Магазин: shop.json не сохранён — сначала не удалось его прочитать")
+        return
+    data = json.dumps(_store, ensure_ascii=False).encode("utf-8")
+    cap = "🗂 Данные магазина (не удаляй и не открепляй)"
+    try:
+        if _store_msg:
+            bot.edit_message_media(types.InputMediaDocument(types.InputFile(io.BytesIO(data), file_name="shop.json"),
+                                                            caption=cap), oid, _store_msg)
+            return
+    except Exception as e:
+        if "not modified" in str(e):
+            return
+        logging.warning("Магазин: не удалось обновить shop.json: %s", e)
+    try:
+        msg = bot.send_document(oid, types.InputFile(io.BytesIO(data), file_name="shop.json"),
+                                caption=cap, disable_notification=True)
+        _store_msg = msg.message_id
+        bot.pin_chat_message(oid, msg.message_id, disable_notification=True)
+    except Exception as e:
+        logging.warning("Магазин: не удалось сохранить shop.json: %s", e)
 
 
 def setup(owner_id, courses_username):
@@ -95,6 +150,56 @@ def setup(owner_id, courses_username):
         bot.send_message(chat_id, C.SHOP_COURSE_KEY.format(header=header, key=key), reply_markup=m)
         return key
 
+    def send_parser(chat_id):
+        """Отправляет покупателю файл парсера и ссылку."""
+        mk = None
+        if C.PARSER_LINK:
+            mk = types.InlineKeyboardMarkup()
+            mk.row(types.InlineKeyboardButton("📥 Скачать MaisonCode", url=C.PARSER_LINK))
+        bot.send_message(chat_id, C.SHOP_PARSER_PAID, reply_markup=mk, disable_web_page_preview=True)
+        with _store_lock:
+            _load(owner_id())
+            fid = _store.get("file")
+        if fid:
+            try:
+                bot.send_document(chat_id, fid, caption=C.SHOP_PARSER_FILE)
+                return
+            except Exception as e:
+                logging.warning("Магазин: не удалось отправить файл парсера: %s", e)
+        if not C.PARSER_LINK:
+            tell_owner("⚠️ Покупатель оплатил парсер, а файла в боте нет. Пришли сюда .exe — бот запомнит его "
+                       "и будет отправлять сам. Этому покупателю отправь вручную: ответь на сообщение с его 🆔.")
+
+    def take_name(m):
+        """Покупатель прислал имя аккаунта — выдаём ключ."""
+        name = (m.text or "").strip().lstrip("@")
+        if not re.fullmatch(mc_license.NAME_RE, name):
+            bot.send_message(m.chat.id, C.SHOP_NAME_BAD)
+            return
+        u = m.from_user
+        token = mc_license.issue(name, C.PARSER_PLAN)
+        with _store_lock:
+            charge = _store["pending"].pop(str(u.id), "")
+            if token:
+                _store["keys"].setdefault(str(u.id), []).append({"name": name, "key": token})
+            else:
+                _store["pending"][str(u.id)] = charge   # ждём, пока владелец выдаст ключ сам
+            _save(owner_id())
+        if token:
+            bot.send_message(m.chat.id, C.SHOP_PARSER_KEY.format(name=html.escape(name), key=token))
+            tell_owner(f"🔑 <b>Ключ парсера выдан автоматически</b>\n👤 {who(u)}\n🆔 {u.id}\n"
+                       f"Имя аккаунта: <b>{html.escape(name)}</b>\n\n<code>{token}</code>")
+        else:
+            bot.send_message(m.chat.id, C.SHOP_NAME_MANUAL.format(name=html.escape(name)))
+            tell_owner(f"🧾 <b>Нужен ключ парсера</b> (кейген в боте не подключён)\n👤 {who(u)}\n🆔 {u.id}\n"
+                       f"Имя аккаунта: <b>{html.escape(name)}</b>\n\nСделай ключ в MaisonKeygen на это имя и "
+                       "ответь на это сообщение ключом.")
+
+    def waiting_name(uid):
+        with _store_lock:
+            _load(owner_id())
+            return str(uid) in _store["pending"]
+
     # ------------------------------------------------------------- команды
     @bot.message_handler(commands=["start"])
     def start(m):
@@ -102,6 +207,39 @@ def setup(owner_id, courses_username):
         bot.send_message(m.chat.id, C.SHOP_WELCOME, reply_markup=menu())
         if arg in PRODUCTS:
             send_invoice(m.chat.id, arg)
+
+    @bot.message_handler(commands=["mykey"])
+    def mykey(m):
+        with _store_lock:
+            _load(owner_id())
+            got = _store["keys"].get(str(m.from_user.id), [])
+        if not got:
+            bot.send_message(m.chat.id, "У тебя пока нет ключей парсера. Купить — /start")
+            return
+        for k in got:
+            bot.send_message(m.chat.id, C.SHOP_PARSER_KEY.format(name=html.escape(k["name"]), key=k["key"]))
+
+    @bot.message_handler(commands=["getfile"])
+    def getfile(m):
+        uid = m.from_user.id
+        with _store_lock:
+            _load(owner_id())
+            ok = is_owner(uid) or str(uid) in _store["keys"] or str(uid) in _store["pending"]
+        if ok:
+            send_parser(m.chat.id)
+        else:
+            bot.send_message(m.chat.id, "Файл доступен после покупки парсера — /start")
+
+    @bot.message_handler(content_types=["document"],
+                         func=lambda m: is_owner(m.from_user.id) and m.reply_to_message is None)
+    def owner_file(m):
+        with _store_lock:
+            _load(owner_id())
+            _store["file"] = m.document.file_id
+            _save(owner_id())
+        bot.send_message(m.chat.id, f"✅ Запомнил файл <b>{html.escape(m.document.file_name or 'файл')}</b> — "
+                                    "теперь он сам уходит каждому, кто купил парсер.\n"
+                                    "Новая версия? Просто пришли новый файл сюда.")
 
     @bot.message_handler(commands=["paysupport"])
     def paysupport(m):
@@ -169,14 +307,13 @@ def setup(owner_id, courses_username):
             key = course_key_message(m.chat.id, u.id, "✅ <b>Оплата прошла!</b>")
             extra = f"🔑 Ключ выдан автоматически: <code>{key}</code>"
         else:
-            check = pay.telegram_payment_charge_id[-8:]
-            dm = urllib.parse.quote(C.SHOP_PARSER_DM.format(check=check))
-            mk = types.InlineKeyboardMarkup()
-            mk.row(types.InlineKeyboardButton("✉️ Написать владельцу",
-                                              url=f"https://t.me/{C.AUTHOR_TG.lstrip('@')}?text={dm}"))
-            bot.send_message(m.chat.id, C.SHOP_PARSER_PAID, reply_markup=mk)
-            extra = (f"⏳ Покупатель напишет тебе в личку ({C.AUTHOR_TG}) с чеком <code>{check}</code> — "
-                     "сверь его с этим уведомлением и выдай ключ.")
+            with _store_lock:
+                _load(owner_id())
+                _store["pending"][str(u.id)] = pay.telegram_payment_charge_id
+                _save(owner_id())
+            send_parser(m.chat.id)
+            bot.send_message(m.chat.id, C.SHOP_ASK_NAME)
+            extra = "⏳ Жду от покупателя имя аккаунта — ключ выдам сам и пришлю тебе копию."
         tell_owner(
             f"💰 <b>Покупка!</b> {html.escape(p['title'])} — <b>{pay.total_amount} ⭐</b>\n"
             f"👤 {who(u)}\n🆔 {u.id}\n🧾 Чек: <code>{pay.telegram_payment_charge_id}</code>\n\n{extra}\n\n"
@@ -200,6 +337,10 @@ def setup(owner_id, courses_username):
         except Exception as e:
             bot.send_message(m.chat.id, f"❌ Не дошло: {html.escape(str(e))}")
 
+    @bot.message_handler(func=lambda m: m.text and not m.text.startswith("/") and waiting_name(m.from_user.id))
+    def name_reply(m):
+        take_name(m)
+
     @bot.message_handler(func=lambda m: not is_owner(m.from_user.id),
                          content_types=["text", "photo", "document"])
     def from_buyer(m):
@@ -217,9 +358,12 @@ def setup(owner_id, courses_username):
                 pass
         bot.send_message(m.chat.id, C.SHOP_GOT_MESSAGE)
 
+    mc_license.signer()   # проверяем кейген сразу при запуске
     try:
         bot.set_my_commands([
             types.BotCommand("start", "Купить"),
+            types.BotCommand("mykey", "Мои ключи парсера"),
+            types.BotCommand("getfile", "Скачать парсер"),
             types.BotCommand("paysupport", "Помощь с оплатой"),
             types.BotCommand("terms", "Условия"),
         ])
