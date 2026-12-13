@@ -12,7 +12,7 @@ WELCOME = (
     "👋 <b>Привет! Это MAISON VIBE</b> — бот про вайбкодинг от {author}.\n\n"
     "Тут всё, чтобы делать сайты, ботов и программы <b>без знания кода</b> — "
     "просто объясняя нейросети обычными словами.\n\n"
-    "🎓 Курс с нуля — 15 коротких уроков\n"
+    "🎓 Курс с нуля — 15 подробных уроков\n"
     "🔥 Практика — 5 проектов с нуля до денег, по шагам\n"
     "💎 Фишки из практики — то, чего не подскажет ИИ\n"
     "🔎 Парсер и продажи — скрипты звонков и сообщений\n"
@@ -586,3 +586,7 @@ from content_extra import (PARSER_INTRO, PARSER_GUIDE, TOOLBOX_INTRO, TOOLBOX,  
 LESSONS = LESSONS + EXTRA_LESSONS
 FAQ = FAQ + [EXTRA_FAQ]
 from content_practice import PRACTICE_INTRO, PROJECTS, HACKS_INTRO, HACKS  # noqa: E402
+
+# --- Подробные уроки (content_lessons.py) заменяют короткие
+from content_lessons import LESSONS_DETAILED  # noqa: E402
+LESSONS = LESSONS_DETAILED

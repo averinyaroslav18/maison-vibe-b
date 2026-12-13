@@ -144,7 +144,7 @@ def screen(data, locked=False):
     if data == "course":
         rows = [[(f"{i + 1}. {l['title']}", f"les:{i}")] for i, l in enumerate(C.LESSONS)]
         text = ("🎓 <b>Курс «Вайбкодинг с нуля»</b>\n\n" + C.PAY_LINE + "\n\n"
-                f"{len(C.LESSONS)} коротких уроков. Иди по порядку — после каждого есть задание.")
+                f"{len(C.LESSONS)} подробных уроков. Иди по порядку — после каждого есть задание.")
         return text, kb(rows + [[(f"💳 Оплатить в {C.PAY_BOT}", buy_url())], BACK])
     if data.startswith("les:"):
         i = int(data.split(":")[1])
