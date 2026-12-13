@@ -13,6 +13,8 @@ WELCOME = (
     "Тут всё, чтобы делать сайты, ботов и программы <b>без знания кода</b> — "
     "просто объясняя нейросети обычными словами.\n\n"
     "🎓 Курс с нуля — 15 коротких уроков\n"
+    "🔥 Практика — 5 проектов с нуля до денег, по шагам\n"
+    "💎 Фишки из практики — то, чего не подскажет ИИ\n"
     "🔎 Парсер и продажи — скрипты звонков и сообщений\n"
     "🧰 Каталог инструментов — 90+ бесплатных сервисов\n"
     "❓ Ответы на частые вопросы\n"
@@ -583,3 +585,4 @@ from content_extra import (PARSER_INTRO, PARSER_GUIDE, TOOLBOX_INTRO, TOOLBOX,  
                            EXTRA_LESSONS, EXTRA_FAQ)
 LESSONS = LESSONS + EXTRA_LESSONS
 FAQ = FAQ + [EXTRA_FAQ]
+from content_practice import PRACTICE_INTRO, PROJECTS, HACKS_INTRO, HACKS  # noqa: E402

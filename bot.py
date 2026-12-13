@@ -92,6 +92,7 @@ def buy_url():
 def main_menu(locked=False):
     rows = [
         [("🎓 Курс с нуля", "course"), ("❓ Вопросы", "faq")],
+        [("🔥 Практика: проекты", "practice"), ("💎 Фишки", "hacks")],
         [("🔎 Парсер и продажи", "parser")],
         [("🧰 Каталог инструментов", "box"), ("🛠 Топ-20", "tools")],
         [("🎨 Промты против слопа", "prompts")],
@@ -204,6 +205,53 @@ def screen(data, locked=False):
         if i < len(C.TOOLS) - 1:
             nav.append(("▶️", f"tc:{i + 1}"))
         return text, kb([nav, [("🛠 Все категории", "tools")], BACK])
+
+    # --- практика: проекты по шагам
+    if data == "practice":
+        rows = [[(p["title"], f"pj:{i}")] for i, p in enumerate(C.PROJECTS)]
+        return C.PRACTICE_INTRO, kb(rows + [BACK])
+    if data.startswith("pj:"):
+        i = int(data.split(":")[1])
+        p = C.PROJECTS[i]
+        text = f"🔥 <b>{p['title']}</b>\n\n{p['about']}\n\n<b>Шаги:</b>\n" + "\n".join(
+            f"{j + 1}) {s['title']}" for j, s in enumerate(p["steps"]))
+        rows = [[(f"{j + 1}) {s['title']}", f"ps:{i}:{j}")] for j, s in enumerate(p["steps"])]
+        return text, kb(rows + [[("🔥 Все проекты", "practice")], BACK])
+    if data.startswith("ps:"):
+        _, i, j = data.split(":")
+        i, j = int(i), int(j)
+        p = C.PROJECTS[i]
+        s = p["steps"][j]
+        parts = [f"🔥 <b>{p['title']}</b>\nШаг {j + 1}/{len(p['steps'])}: <b>{s['title']}</b>\n\n{s['text']}"]
+        for label, t in s["templates"]:
+            parts.append(f"<b>{label}</b>\n<pre>{html.escape(t)}</pre>")
+        if s["templates"]:
+            parts.append("👆 Тапни по тексту, чтобы скопировать. Замени [скобки] на своё.")
+        nav = []
+        if j > 0:
+            nav.append(("◀️ Назад", f"ps:{i}:{j - 1}"))
+        if j < len(p["steps"]) - 1:
+            nav.append(("Дальше ▶️", f"ps:{i}:{j + 1}"))
+        elif i < len(C.PROJECTS) - 1:
+            nav.append(("Следующий проект ⏭", f"pj:{i + 1}"))
+        return "\n\n".join(parts), kb([nav, [("📋 Шаги проекта", f"pj:{i}"), ("🔥 Проекты", "practice")], BACK])
+
+    # --- фишки
+    if data == "hacks":
+        rows = [[(t, f"hk:{i}")] for i, (t, _, _) in enumerate(C.HACKS)]
+        return C.HACKS_INTRO, kb(rows + [BACK])
+    if data.startswith("hk:"):
+        i = int(data.split(":")[1])
+        t, body, prompt = C.HACKS[i]
+        text = f"💎 <b>{t}</b>\n\n{body}"
+        if prompt:
+            text += f"\n\n<b>Промт:</b>\n<pre>{html.escape(prompt)}</pre>\n👆 Тапни, чтобы скопировать."
+        nav = []
+        if i > 0:
+            nav.append(("◀️", f"hk:{i - 1}"))
+        if i < len(C.HACKS) - 1:
+            nav.append(("▶️", f"hk:{i + 1}"))
+        return text, kb([nav, [("💎 Все фишки", "hacks")], BACK])
 
     # --- парсер и продажи
     if data == "parser":
