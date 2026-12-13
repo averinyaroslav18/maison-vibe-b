@@ -142,21 +142,59 @@ def screen(data, locked=False):
 
     # --- курс
     if data == "course":
-        rows = [[(f"{i + 1}. {l['title']}", f"les:{i}")] for i, l in enumerate(C.LESSONS)]
-        text = ("🎓 <b>Курс «Вайбкодинг с нуля»</b>\n\n" + C.PAY_LINE + "\n\n"
-                f"{len(C.LESSONS)} коротких уроков. Иди по порядку — после каждого есть задание.")
-        return text, kb(rows + [[(f"💳 Оплатить в {C.PAY_BOT}", buy_url())], BACK])
+        lines, rows, n = [C.COURSE_INTRO, ""], [], 0
+        for mod in C.COURSE:
+            lines.append(f"<b>{mod['module']}</b>")
+            for l in mod["lessons"]:
+                lines.append(f"   {n + 1}. {l['title']} · {len(l['cards'])} карт.")
+                rows.append([(f"{n + 1}. {l['title']}", f"lc:{n}:0")])
+                n += 1
+            lines.append("")
+        return "\n".join(lines).strip(), kb(rows + [[(f"💳 Оплатить в {C.PAY_BOT}", buy_url())], BACK])
     if data.startswith("les:"):
-        i = int(data.split(":")[1])
-        l = C.LESSONS[i]
-        text = (f"🎓 <b>Урок {i + 1}/{len(C.LESSONS)}. {l['title']}</b>\n\n{l['text']}\n\n"
-                f"📝 <b>Задание:</b> {l['task']}")
+        data = "lc:" + data.split(":")[1] + ":0"
+    if data.startswith("lc:"):
+        _, i, j = data.split(":")
+        i, j = int(i), int(j)
+        mod, l = C.COURSE_FLAT[i]
+        cards = l["cards"]
+        j = max(0, min(j, len(cards) - 1))
+        bar = "▰" * (j + 1) + "▱" * (len(cards) - j - 1)
+        text = (f"<i>{mod} · урок {i + 1}/{len(C.COURSE_FLAT)}</i>\n"
+                f"🎓 <b>{l['title']}</b>\n{bar}  {j + 1}/{len(cards)}\n\n{cards[j]}")
         nav = []
-        if i > 0:
-            nav.append(("◀️ Назад", f"les:{i - 1}"))
-        if i < len(C.LESSONS) - 1:
-            nav.append(("Дальше ▶️", f"les:{i + 1}"))
+        if j > 0:
+            nav.append(("◀️", f"lc:{i}:{j - 1}"))
+        if j < len(cards) - 1:
+            nav.append(("Дальше ▶️", f"lc:{i}:{j + 1}"))
+        else:
+            nav.append(("📝 Задание и квиз ▶️", f"lq:{i}"))
         return text, kb([nav, [("📚 Все уроки", "course")], BACK])
+    if data.startswith("lq:"):
+        i = int(data.split(":")[1])
+        _, l = C.COURSE_FLAT[i]
+        q, opts, _, _ = l["quiz"]
+        text = (f"🎓 <b>{l['title']}</b>\n\n📝 <b>Задание:</b>\n{l['task']}\n\n"
+                f"🧩 <b>Проверь себя:</b>\n{q}")
+        rows = [[(o, f"la:{i}:{k}")] for k, o in enumerate(opts)]
+        return text, kb(rows + [[("◀️ К карточкам", f"lc:{i}:{len(l['cards']) - 1}")], BACK])
+    if data.startswith("la:"):
+        _, i, k = data.split(":")
+        i, k = int(i), int(k)
+        _, l = C.COURSE_FLAT[i]
+        q, opts, right, why = l["quiz"]
+        if k == right:
+            text = f"✅ <b>Верно!</b>\n\n{why}"
+            if i < len(C.COURSE_FLAT) - 1:
+                text += f"\n\n➡️ Дальше: <b>{C.COURSE_FLAT[i + 1][1]['title']}</b>"
+                rows = [[("Следующий урок ▶️", f"lc:{i + 1}:0")]]
+            else:
+                text += "\n\n🎉 <b>Курс пройден!</b> Переходи в 🔥 Практику — там 5 проектов по шагам."
+                rows = [[("🔥 Практика", "practice")]]
+        else:
+            text = f"❌ <b>Не совсем.</b> Ты выбрал: «{opts[k]}»\n\nПодумай ещё раз 🙂"
+            rows = [[("🔁 Попробовать ещё", f"lq:{i}")], [("◀️ Перечитать урок", f"lc:{i}:0")]]
+        return text, kb(rows + [[("📚 Все уроки", "course")], BACK])
 
     # --- вопросы
     if data == "faq":
