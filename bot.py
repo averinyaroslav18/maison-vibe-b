@@ -86,7 +86,7 @@ FREE_SCREENS = ("menu", "lock", "enterkey")
 def buy_url():
     if SHOP_USERNAME:
         return f"https://t.me/{SHOP_USERNAME}?start=course"
-    return "https://t.me/" + C.AUTHOR_TG.lstrip("@")
+    return "https://t.me/" + C.PAY_BOT.lstrip("@") + "?start=course"
 
 
 def main_menu(locked=False):
@@ -124,7 +124,9 @@ def screen(data, locked=False):
     # --- курс
     if data == "course":
         rows = [[(f"{i + 1}. {l['title']}", f"les:{i}")] for i, l in enumerate(C.LESSONS)]
-        return "🎓 <b>Курс «Вайбкодинг с нуля»</b>\n\n10 коротких уроков. Иди по порядку — после каждого есть задание.", kb(rows + [BACK])
+        text = ("🎓 <b>Курс «Вайбкодинг с нуля»</b>\n\n" + C.PAY_LINE + "\n\n"
+                "10 коротких уроков. Иди по порядку — после каждого есть задание.")
+        return text, kb(rows + [[(f"💳 Оплатить в {C.PAY_BOT}", buy_url())], BACK])
     if data.startswith("les:"):
         i = int(data.split(":")[1])
         l = C.LESSONS[i]
