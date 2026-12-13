@@ -92,7 +92,9 @@ def buy_url():
 def main_menu(locked=False):
     rows = [
         [("🎓 Курс с нуля", "course"), ("❓ Вопросы", "faq")],
-        [("🎨 Промты против слопа", "prompts"), ("🛠 Топ-20", "tools")],
+        [("🔎 Парсер и продажи", "parser")],
+        [("🧰 Каталог инструментов", "box"), ("🛠 Топ-20", "tools")],
+        [("🎨 Промты против слопа", "prompts")],
         [("💸 Бесплатные замены", "swaps"), ("💰 Клиенты", "clients")],
         [("🧯 Скорая помощь", "rescue"), ("📖 Словарь", "glossary")],
         [("🎯 Челлендж 7 дней", "challenge"), ("🎲 Совет", "tip")],
@@ -107,6 +109,22 @@ def main_menu(locked=False):
 
 def lock_markup():
     return kb([[(f"💎 Купить ключ — {C.COURSE_PRICE} ⭐", buy_url())], [("🔑 У меня есть ключ", "enterkey")], BACK])
+
+
+def toolbox_pages(cat, limit=3300):
+    """Делит инструменты категории на страницы, чтобы влезть в лимит Telegram."""
+    entries = [f"🔹 <b><a href=\"{url}\">{html.escape(name)}</a></b> — {html.escape(what)}\n💡 {html.escape(how)}"
+               for name, what, how, url in cat["items"]]
+    pages, cur, size = [], [], 0
+    for e in entries:
+        if cur and size + len(e) > limit:
+            pages.append(cur)
+            cur, size = [], 0
+        cur.append(e)
+        size += len(e) + 2
+    if cur:
+        pages.append(cur)
+    return pages
 
 
 # ----------------------------------------------------------------- экраны
@@ -125,7 +143,7 @@ def screen(data, locked=False):
     if data == "course":
         rows = [[(f"{i + 1}. {l['title']}", f"les:{i}")] for i, l in enumerate(C.LESSONS)]
         text = ("🎓 <b>Курс «Вайбкодинг с нуля»</b>\n\n" + C.PAY_LINE + "\n\n"
-                "10 коротких уроков. Иди по порядку — после каждого есть задание.")
+                f"{len(C.LESSONS)} коротких уроков. Иди по порядку — после каждого есть задание.")
         return text, kb(rows + [[(f"💳 Оплатить в {C.PAY_BOT}", buy_url())], BACK])
     if data.startswith("les:"):
         i = int(data.split(":")[1])
@@ -186,6 +204,51 @@ def screen(data, locked=False):
         if i < len(C.TOOLS) - 1:
             nav.append(("▶️", f"tc:{i + 1}"))
         return text, kb([nav, [("🛠 Все категории", "tools")], BACK])
+
+    # --- парсер и продажи
+    if data == "parser":
+        rows = [[(p["title"], f"pg:{i}")] for i, p in enumerate(C.PARSER_GUIDE)]
+        return C.PARSER_INTRO, kb(rows + [[("💳 Купить парсер — @MaisonPaymentBot", buy_url())], BACK])
+    if data.startswith("pg:"):
+        i = int(data.split(":")[1])
+        p = C.PARSER_GUIDE[i]
+        parts = [f"<b>{p['title']}</b>\n\n{p['text']}"]
+        for label, t in p["templates"]:
+            parts.append(f"<b>{label}</b>\n<pre>{html.escape(t)}</pre>")
+        if p["templates"]:
+            parts.append("👆 Тапни по тексту, чтобы скопировать. Замени [скобки] на своё.")
+        nav = []
+        if i > 0:
+            nav.append(("◀️", f"pg:{i - 1}"))
+        if i < len(C.PARSER_GUIDE) - 1:
+            nav.append(("▶️", f"pg:{i + 1}"))
+        return "\n\n".join(parts), kb([nav, [("🔎 Все темы", "parser")], BACK])
+
+    # --- каталог инструментов
+    if data == "box":
+        rows = [[(f"{c['cat']} · {len(c['items'])}", f"bx:{i}:0")] for i, c in enumerate(C.TOOLBOX)]
+        return C.TOOLBOX_INTRO, kb(rows + [BACK])
+    if data.startswith("bx:"):
+        _, i, pg = data.split(":")
+        i, pg = int(i), int(pg)
+        c = C.TOOLBOX[i]
+        pages = toolbox_pages(c)
+        pg = max(0, min(pg, len(pages) - 1))
+        head = f"<b>{c['cat']}</b>\n<i>{c['about']}</i>"
+        if len(pages) > 1:
+            head += f"  ·  стр. {pg + 1}/{len(pages)}"
+        text = head + "\n\n" + "\n\n".join(pages[pg])
+        nav = []
+        if pg > 0:
+            nav.append(("◀️ Назад", f"bx:{i}:{pg - 1}"))
+        if pg < len(pages) - 1:
+            nav.append(("Ещё ▶️", f"bx:{i}:{pg + 1}"))
+        cats = []
+        if i > 0:
+            cats.append(("⏮ " + C.TOOLBOX[i - 1]["cat"], f"bx:{i - 1}:0"))
+        if i < len(C.TOOLBOX) - 1:
+            cats.append((C.TOOLBOX[i + 1]["cat"] + " ⏭", f"bx:{i + 1}:0"))
+        return text, kb([nav, cats, [("🧰 Все категории", "box")], BACK])
 
     # --- простые страницы
     if data == "swaps":
