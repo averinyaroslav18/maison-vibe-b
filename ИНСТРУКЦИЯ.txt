@@ -104,3 +104,15 @@
   Вывести в свой кошелёк @CryptoBot можно там же. Продать за гривны — P2P Маркет в @CryptoBot.
 
 ЦЕНЫ — в content.py: COURSE_USD, PARSER_USD (доллары), COURSE_PRICE, PARSER_PRICE (звёзды)
+
+
+============================================================
+🚀 ОПЛАТА ЧЕРЕЗ xROCKET (вместо @CryptoBot)
+============================================================
+1) Открой @xRocket → Rocket Pay → создай приложение → скопируй API-токен
+2) Render → maison-vibe-bot → Environment → Edit → Add variable:
+     KEY:   XROCKET_TOKEN
+     VALUE: (токен из @xRocket)
+   → Save, rebuild, and deploy. В Logs: «Оплата криптой (@xRocket) включена».
+Если задан XROCKET_TOKEN — оплата идёт через xRocket (счёт в USDT, 1 USDT ≈ 1 $).
+CRYPTO_PAY_TOKEN можно удалить. Деньги — на балансе приложения в @xRocket → Rocket Pay.
