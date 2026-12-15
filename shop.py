@@ -23,6 +23,9 @@ import logging
 import io
 import json
 import threading
+import time
+
+import requests
 
 import telebot
 from telebot import types
@@ -39,22 +42,40 @@ PRODUCTS = {
         "title": "MAISON VIBE — доступ навсегда",
         "desc": "Курс с нуля, промты против ИИ-слопа, топ-20 инструментов и всё остальное в @{courses}. Навсегда.",
         "price": C.COURSE_PRICE,
-        "btn": f"🎓 Доступ к курсам — {C.COURSE_PRICE} ⭐",
+        "usd": C.COURSE_USD,
+        "what": "ключ к курсам",
+        "btn": f"🎓 Доступ к курсам — ${C.COURSE_USD}",
     },
     "parser": {
         "title": "Парсер MaisonCode — навсегда",
         "desc": "Программа для поиска клиентов. Ключ привязывается к твоему компьютеру. Навсегда.",
         "price": C.PARSER_PRICE,
-        "btn": f"🔎 Парсер MaisonCode — {C.PARSER_PRICE} ⭐",
+        "usd": C.PARSER_USD,
+        "what": "файл парсера и ключ",
+        "btn": f"🔎 Парсер MaisonCode — ${C.PARSER_USD}",
     },
 }
 
 ID_RE = re.compile(r"🆔\s*(\d+)")
 
+# ----------------------------------------------------------------- крипта (@CryptoBot → Crypto Pay)
+CRYPTO_TOKEN = os.environ.get("CRYPTO_PAY_TOKEN", "").strip()
+CRYPTO_API = "https://pay.crypt.bot/api/"
+CRYPTO_ASSETS = "USDT,TON,BTC,ETH,LTC,BNB,TRX,USDC"
+
+
+def crypto_call(method, **params):
+    r = requests.post(CRYPTO_API + method, json=params, timeout=20,
+                      headers={"Crypto-Pay-API-Token": CRYPTO_TOKEN})
+    data = r.json()
+    if not data.get("ok"):
+        raise RuntimeError(f"Crypto Pay {method}: {data.get('error')}")
+    return data["result"]
+
 # ----------------------------------------------------------------- память магазина
 # Хранится в Telegram: файл shop.json, закреплённый в твоём чате с ботом оплаты.
 # Там: файл парсера, кто оплатил и ещё не ввёл имя, и выданные ключи.
-_store = {"file": None, "pending": {}, "keys": {}}
+_store = {"file": None, "pending": {}, "keys": {}, "crypto": {}}
 _store_lock = threading.Lock()
 _store_loaded = False
 _store_msg = None
@@ -69,6 +90,7 @@ def _load(oid):
         if pm and pm.document and pm.document.file_name == "shop.json":
             raw = bot.download_file(bot.get_file(pm.document.file_id).file_path)
             _store.update(json.loads(raw.decode("utf-8")))
+            _store.setdefault("crypto", {})
             _store_msg = pm.message_id
         _store_loaded = True
     except Exception as e:
@@ -143,6 +165,103 @@ def setup(owner_id, courses_username):
             prices=[types.LabeledPrice(p["title"], p["price"])],
         )
 
+    def choose(chat_id, code):
+        """Спрашивает, как оплатить: криптой или звёздами."""
+        p = PRODUCTS[code]
+        if not CRYPTO_TOKEN:
+            send_invoice(chat_id, code)
+            return
+        mk = types.InlineKeyboardMarkup()
+        mk.row(types.InlineKeyboardButton(f"🪙 Криптой — ${p['usd']}", callback_data="cr:" + code))
+        mk.row(types.InlineKeyboardButton(f"⭐ Звёздами — {p['price']} ⭐", callback_data="st:" + code))
+        bot.send_message(chat_id, C.PAY_CHOOSE.format(title=html.escape(p["title"]), usd=p["usd"], stars=p["price"]),
+                         reply_markup=mk)
+
+    def crypto_invoice(chat_id, user, code):
+        p = PRODUCTS[code]
+        try:
+            inv = crypto_call(
+                "createInvoice", currency_type="fiat", fiat="USD", amount=str(p["usd"]),
+                accepted_assets=CRYPTO_ASSETS, description=p["title"], payload=f"{code}:{user.id}",
+                paid_btn_name="openBot", paid_btn_url=f"https://t.me/{bot.get_me().username}",
+                allow_comments=False, allow_anonymous=False, expires_in=3600)
+        except Exception as e:
+            logging.warning("Магазин: не удалось создать крипто-счёт: %s", e)
+            bot.send_message(chat_id, C.CRYPTO_OFF)
+            send_invoice(chat_id, code)
+            return
+        iid = str(inv["invoice_id"])
+        with _store_lock:
+            _load(owner_id())
+            _store["crypto"][iid] = {"u": user.id, "c": chat_id, "p": code, "t": int(time.time()),
+                                     "n": " ".join(x for x in [user.first_name, user.last_name] if x),
+                                     "un": user.username or ""}
+            _save(owner_id())
+        url = inv.get("mini_app_invoice_url") or inv.get("bot_invoice_url") or inv.get("pay_url")
+        mk = types.InlineKeyboardMarkup()
+        mk.row(types.InlineKeyboardButton(f"💳 Оплатить ${p['usd']}", url=url))
+        mk.row(types.InlineKeyboardButton("✅ Я оплатил — проверить", callback_data="chk:" + iid))
+        mk.row(types.InlineKeyboardButton("🤔 Нет крипты — как купить", callback_data="cryptohelp"))
+        bot.send_message(chat_id, C.CRYPTO_HOW.format(usd=p["usd"], what=p["what"]), reply_markup=mk)
+
+    def check_crypto(only=None):
+        """Проверяет крипто-счета. Возвращает статус счёта only (если задан)."""
+        with _store_lock:
+            _load(owner_id())
+            ids = [only] if only else list(_store["crypto"].keys())
+        ids = [i for i in ids if i]
+        if not ids or not CRYPTO_TOKEN:
+            return None
+        res = crypto_call("getInvoices", invoice_ids=",".join(ids[:100]))
+        items = res.get("items", res) if isinstance(res, dict) else res
+        status = None
+        for inv in items:
+            iid = str(inv["invoice_id"])
+            if iid == only:
+                status = inv["status"]
+            if inv["status"] == "paid":
+                with _store_lock:
+                    info = _store["crypto"].pop(iid, None)   # кто первый забрал — тот и выдаёт
+                    if info:
+                        _save(owner_id())
+                if info:
+                    deliver(info["c"], info["u"], info["p"],
+                            who_txt=html.escape(info.get("n") or "без имени") + (f" @{info['un']}" if info.get("un") else ""),
+                            paid_txt=f"${inv.get('amount', PRODUCTS[info['p']]['usd'])} "
+                                     f"({inv.get('paid_asset') or 'крипта'})",
+                            ref=f"Крипто-счёт №{iid}")
+            elif inv["status"] == "expired":
+                with _store_lock:
+                    if _store["crypto"].pop(iid, None):
+                        _save(owner_id())
+        return status
+
+    def crypto_loop():
+        while True:
+            time.sleep(8)
+            try:
+                if _store.get("crypto"):
+                    check_crypto()
+            except Exception as e:
+                logging.warning("Магазин: проверка крипто-оплат: %s", e)
+
+    def deliver(chat_id, uid, code, who_txt, paid_txt, ref, refund=""):
+        """Выдаёт товар после любой оплаты и сообщает владельцу."""
+        p = PRODUCTS.get(code, {"title": code})
+        if code == "course":
+            key = course_key_message(chat_id, uid, "✅ <b>Оплата прошла!</b>")
+            extra = f"🔑 Ключ выдан автоматически: <code>{key}</code>"
+        else:
+            with _store_lock:
+                _load(owner_id())
+                _store["pending"][str(uid)] = ref
+                _save(owner_id())
+            send_parser(chat_id)
+            bot.send_message(chat_id, C.SHOP_ASK_NAME)
+            extra = "⏳ Жду от покупателя имя аккаунта — ключ выдам сам и пришлю тебе копию."
+        tell_owner(f"💰 <b>Покупка!</b> {html.escape(p['title'])} — <b>{paid_txt}</b>\n"
+                   f"👤 {who_txt}\n🆔 {uid}\n🧾 {html.escape(ref)}\n\n{extra}" + (f"\n\n{refund}" if refund else ""))
+
     def course_key_message(chat_id, uid, header):
         key = keys.make_key(uid)
         m = types.InlineKeyboardMarkup()
@@ -204,9 +323,10 @@ def setup(owner_id, courses_username):
     @bot.message_handler(commands=["start"])
     def start(m):
         arg = m.text.split(maxsplit=1)[1].strip() if len(m.text.split()) > 1 else ""
+        if arg in PRODUCTS:          # пришёл по кнопке «Купить» — сразу к оплате
+            choose(m.chat.id, arg)
+            return
         bot.send_message(m.chat.id, C.SHOP_WELCOME, reply_markup=menu())
-        if arg in PRODUCTS:
-            send_invoice(m.chat.id, arg)
 
     @bot.message_handler(commands=["mykey"])
     def mykey(m):
@@ -285,12 +405,44 @@ def setup(owner_id, courses_username):
             bot.send_message(m.chat.id, f"❌ Не получилось: {html.escape(str(e))}")
 
     # ------------------------------------------------------------- оплата
-    @bot.callback_query_handler(func=lambda c: c.data.startswith("buy:"))
+    @bot.callback_query_handler(func=lambda c: c.data.split(":", 1)[0] in ("buy", "st", "cr"))
     def on_buy(c):
-        code = c.data.split(":", 1)[1]
+        kind, code = c.data.split(":", 1)
         bot.answer_callback_query(c.id)
-        if code in PRODUCTS:
+        if code not in PRODUCTS:
+            return
+        if kind == "buy":
+            choose(c.message.chat.id, code)
+        elif kind == "st":
             send_invoice(c.message.chat.id, code)
+        else:
+            crypto_invoice(c.message.chat.id, c.from_user, code)
+
+    @bot.callback_query_handler(func=lambda c: c.data.startswith("chk:"))
+    def on_check(c):
+        iid = c.data.split(":", 1)[1]
+        with _store_lock:
+            waiting = iid in _store.get("crypto", {})
+        if not waiting:
+            bot.answer_callback_query(c.id, "✅ Этот счёт уже обработан — посмотри сообщения выше")
+            return
+        try:
+            st = check_crypto(iid)
+        except Exception as e:
+            logging.warning("Магазин: проверка счёта: %s", e)
+            st = None
+        if st == "paid":
+            bot.answer_callback_query(c.id, "✅ Оплата получена!")
+        elif st == "expired":
+            bot.answer_callback_query(c.id)
+            bot.send_message(c.message.chat.id, C.CRYPTO_EXPIRED)
+        else:
+            bot.answer_callback_query(c.id, C.CRYPTO_NOT_YET, show_alert=True)
+
+    @bot.callback_query_handler(func=lambda c: c.data == "cryptohelp")
+    def on_cryptohelp(c):
+        bot.answer_callback_query(c.id)
+        bot.send_message(c.message.chat.id, C.CRYPTO_BUY_HELP)
 
     @bot.pre_checkout_query_handler(func=lambda q: True)
     def pre_checkout(q):
@@ -301,24 +453,9 @@ def setup(owner_id, courses_username):
     def paid(m):
         pay = m.successful_payment
         u = m.from_user
-        code = pay.invoice_payload
-        p = PRODUCTS.get(code, {"title": code})
-        if code == "course":
-            key = course_key_message(m.chat.id, u.id, "✅ <b>Оплата прошла!</b>")
-            extra = f"🔑 Ключ выдан автоматически: <code>{key}</code>"
-        else:
-            with _store_lock:
-                _load(owner_id())
-                _store["pending"][str(u.id)] = pay.telegram_payment_charge_id
-                _save(owner_id())
-            send_parser(m.chat.id)
-            bot.send_message(m.chat.id, C.SHOP_ASK_NAME)
-            extra = "⏳ Жду от покупателя имя аккаунта — ключ выдам сам и пришлю тебе копию."
-        tell_owner(
-            f"💰 <b>Покупка!</b> {html.escape(p['title'])} — <b>{pay.total_amount} ⭐</b>\n"
-            f"👤 {who(u)}\n🆔 {u.id}\n🧾 Чек: <code>{pay.telegram_payment_charge_id}</code>\n\n{extra}\n\n"
-            f"Вернуть звёзды: <code>/refund {u.id} {pay.telegram_payment_charge_id}</code>"
-        )
+        ch = pay.telegram_payment_charge_id
+        deliver(m.chat.id, u.id, pay.invoice_payload, who_txt=who(u), paid_txt=f"{pay.total_amount} ⭐",
+                ref=f"Звёзды, чек {ch}", refund=f"Вернуть звёзды: <code>/refund {u.id} {ch}</code>")
 
     # ------------------------------------------------------------- переписка
     @bot.message_handler(func=lambda m: is_owner(m.from_user.id) and m.reply_to_message is not None,
@@ -359,6 +496,11 @@ def setup(owner_id, courses_username):
         bot.send_message(m.chat.id, C.SHOP_GOT_MESSAGE)
 
     mc_license.signer()   # проверяем кейген сразу при запуске
+    if CRYPTO_TOKEN:
+        threading.Thread(target=crypto_loop, daemon=True).start()
+        logging.info("Оплата криптой (@CryptoBot) включена")
+    else:
+        logging.info("CRYPTO_PAY_TOKEN не задан — оплата только звёздами")
     try:
         bot.set_my_commands([
             types.BotCommand("start", "Купить"),

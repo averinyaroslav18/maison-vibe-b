@@ -103,13 +103,13 @@ def main_menu(locked=False):
     ]
     if locked:
         rows = [[("🔒 " + t, d) for t, d in row] for row in rows]
-        rows = [[(f"💎 Купить ключ — {C.COURSE_PRICE} ⭐", buy_url())], [("🔑 Ввести ключ", "enterkey")]] + rows
+        rows = [[(f"💎 Купить ключ — ${C.COURSE_USD}", buy_url())], [("🔑 Ввести ключ", "enterkey")]] + rows
     rows.append([("📢 Канал", C.CHANNEL), ("✉️ Автор", "https://t.me/" + C.AUTHOR_TG.lstrip("@"))])
     return kb(rows)
 
 
 def lock_markup():
-    return kb([[(f"💎 Купить ключ — {C.COURSE_PRICE} ⭐", buy_url())], [("🔑 У меня есть ключ", "enterkey")], BACK])
+    return kb([[(f"💎 Купить ключ — ${C.COURSE_USD}", buy_url())], [("🔑 У меня есть ключ", "enterkey")], BACK])
 
 
 def toolbox_pages(cat, limit=3300):
@@ -138,7 +138,7 @@ def screen(data, locked=False):
     if data == "lock":
         return C.LOCKED, lock_markup()
     if data == "enterkey":
-        return C.ENTER_KEY, kb([[(f"💎 Купить ключ — {C.COURSE_PRICE} ⭐", buy_url())], BACK])
+        return C.ENTER_KEY, kb([[(f"💎 Купить ключ — ${C.COURSE_USD}", buy_url())], BACK])
 
     # --- курс
     if data == "course":
