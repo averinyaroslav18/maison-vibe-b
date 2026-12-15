@@ -109,7 +109,7 @@
 ============================================================
 🚀 ОПЛАТА ЧЕРЕЗ xROCKET (вместо @CryptoBot)
 ============================================================
-1) Открой @xRocket → Rocket Pay → создай приложение → скопируй API-токен
+1) @xRocket → Pay API → твоё приложение → Settings → API Version: Current → 🔑 API Token
 2) Render → maison-vibe-bot → Environment → Edit → Add variable:
      KEY:   XROCKET_TOKEN
      VALUE: (токен из @xRocket)

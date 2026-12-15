@@ -73,22 +73,22 @@ def crypto_call(method, **params):
     return data["result"]
 
 
-# xRocket (@xRocket → Rocket Pay). Если задан XROCKET_TOKEN — оплата идёт через xRocket.
+# xRocket (@xRocket → Pay API, новая версия «Current»). Если задан XROCKET_TOKEN — оплата идёт через xRocket.
 XROCKET_TOKEN = os.environ.get("XROCKET_TOKEN", "").strip()
-XROCKET_API = "https://pay.xrocket.tg"
-XROCKET_COIN = "USDT"          # счёт в USDT: 1 USDT ≈ 1 $
+XROCKET_API = "https://pay.api.xrocket.exchange"
 
 
-def xrocket_call(method, path, body=None):
-    r = requests.request(method, XROCKET_API + path, json=body, timeout=20,
-                         headers={"Rocket-Pay-Key": XROCKET_TOKEN, "Content-Type": "application/json"})
-    try:
-        data = r.json()
-    except Exception:
-        raise RuntimeError(f"xRocket {path}: HTTP {r.status_code} {r.text[:300]}")
-    if not data.get("success"):
-        raise RuntimeError(f"xRocket {path}: {data.get('message') or data.get('errors') or data}")
-    return data.get("data")
+def xrocket_call(method, path, body=None, params=None):
+    r = requests.request(method, XROCKET_API + path, json=body, params=params, timeout=20,
+                         headers={"Authorization": "Bearer " + XROCKET_TOKEN, "Accept": "application/json"})
+    if not 200 <= r.status_code < 300:
+        try:
+            pr = r.json()
+            detail = pr.get("detail") or pr.get("title") or r.text
+        except Exception:
+            detail = r.text
+        raise RuntimeError(f"xRocket {path}: HTTP {r.status_code} {str(detail)[:400]}")
+    return r.json() if r.content else None
 
 
 PROVIDER = "xrocket" if XROCKET_TOKEN else ("cryptobot" if CRYPTO_TOKEN else "")
@@ -98,11 +98,17 @@ WALLET = "@xRocket" if PROVIDER == "xrocket" else "@CryptoBot"
 def crypto_create(code, user, title, usd, back_url):
     """Создаёт счёт. Возвращает (номер счёта, ссылка на оплату)."""
     if PROVIDER == "xrocket":
-        inv = xrocket_call("POST", "/tg-invoices", {
-            "amount": float(usd), "numPayments": 1, "currency": XROCKET_COIN, "description": title,
-            "hiddenMessage": "Спасибо! Вернись в бота — всё уже там 🖤", "commentsEnabled": False,
-            "callbackUrl": back_url, "payload": f"{code}:{user.id}", "expiredIn": 3600})
-        return "x" + str(inv["id"]), inv["link"]
+        body = {"priceAmount": str(usd), "numPayments": 1, "description": title,
+                "clientInvoiceId": f"{code}-{user.id}-{int(time.time())}", "expiresIn": 3600 * 1000,
+                "url": {"successUrl": back_url}}
+        try:
+            inv = xrocket_call("POST", "/api/v1/invoices", dict(body, priceCurrency="USD"))
+        except RuntimeError as e:          # если счёт в долларах не принят — выставляем в USDT (1 USDT ≈ 1 $)
+            logging.warning("xRocket: счёт в USD не создан (%s), пробую USDT", e)
+            inv = xrocket_call("POST", "/api/v1/invoices", dict(body, priceCurrency="USDT"))
+        links = inv.get("links") or {}
+        url = links.get("telegramMiniAppLink") or links.get("telegramBotLink") or links.get("webLink")
+        return "x" + str(inv["id"]), url
     inv = crypto_call(
         "createInvoice", currency_type="fiat", fiat="USD", amount=str(usd),
         accepted_assets=CRYPTO_ASSETS, description=title, payload=f"{code}:{user.id}",
@@ -119,8 +125,11 @@ def crypto_statuses(ids):
     for i in xr:
         if not XROCKET_TOKEN:
             continue
-        inv = xrocket_call("GET", "/tg-invoices/" + i[1:])
-        out[i] = (inv.get("status"), f"{inv.get('amount')} {inv.get('currency', XROCKET_COIN)}")
+        inv = xrocket_call("GET", "/api/v1/invoice", params={"invoiceId": i[1:]})
+        st = str(inv.get("status") or "").lower()
+        if st not in ("paid", "active"):
+            st = "expired" if st in ("expired", "cancelled", "canceled", "deleted") else "active"
+        out[i] = (st, f"{inv.get('priceAmount')} {inv.get('priceCurrency', '')}".strip())
     if cb and CRYPTO_TOKEN:
         res = crypto_call("getInvoices", invoice_ids=",".join(cb[:100]))
         for inv in (res.get("items", res) if isinstance(res, dict) else res):
