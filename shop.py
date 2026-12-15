@@ -48,7 +48,7 @@ PRODUCTS = {
     },
     "parser": {
         "title": "Парсер MaisonCode — навсегда",
-        "desc": "Программа для поиска клиентов. Ключ привязывается к твоему компьютеру. Навсегда.",
+        "desc": "Программа для поиска клиентов. Ключ привязывается к имени твоего аккаунта. Навсегда.",
         "price": C.PARSER_PRICE,
         "usd": C.PARSER_USD,
         "what": "файл парсера и ключ",
@@ -82,7 +82,10 @@ XROCKET_COIN = "USDT"          # счёт в USDT: 1 USDT ≈ 1 $
 def xrocket_call(method, path, body=None):
     r = requests.request(method, XROCKET_API + path, json=body, timeout=20,
                          headers={"Rocket-Pay-Key": XROCKET_TOKEN, "Content-Type": "application/json"})
-    data = r.json()
+    try:
+        data = r.json()
+    except Exception:
+        raise RuntimeError(f"xRocket {path}: HTTP {r.status_code} {r.text[:300]}")
     if not data.get("success"):
         raise RuntimeError(f"xRocket {path}: {data.get('message') or data.get('errors') or data}")
     return data.get("data")
@@ -235,6 +238,8 @@ def setup(owner_id, courses_username):
             iid, url = crypto_create(code, user, p["title"], p["usd"], f"https://t.me/{bot.get_me().username}")
         except Exception as e:
             logging.warning("Магазин: не удалось создать крипто-счёт: %s", e)
+            tell_owner(f"⚠️ <b>Не получилось создать крипто-счёт</b> ({WALLET})\n\n"
+                       f"<code>{html.escape(str(e))[:1500]}</code>\n\nПерешли это сообщение в чат с Claude.")
             bot.send_message(chat_id, C.CRYPTO_OFF)
             send_invoice(chat_id, code)
             return
